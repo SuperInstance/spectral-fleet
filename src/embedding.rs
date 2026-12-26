@@ -7,6 +7,9 @@
 use crate::fleet_graph::FleetGraph;
 use crate::laplacian::{combinatorial_laplacian, eigen_decompose};
 
+const MAX_ITERATIONS: usize = 10_000;
+const MAX_CANVAS: usize = 1_000_000;
+
 /// A spectral embedding of the fleet graph.
 #[derive(Debug, Clone)]
 pub struct Embedding {
@@ -23,7 +26,8 @@ impl Embedding {
         Self {
             dimensions,
             coordinates,
-            reconstruction_error: 0.0,
+            // Not known until computed against a graph.
+            reconstruction_error: f64::NAN,
         }
     }
 
@@ -55,7 +59,7 @@ pub fn spectral_embedding(graph: &FleetGraph, dimensions: usize) -> Embedding {
     }
 
     let lap = combinatorial_laplacian(graph);
-    let (eigenvalues, eigenvectors) = eigen_decompose(&lap, 1000, 1e-10);
+    let (eigenvalues, eigenvectors) = eigen_decompose(&lap);
 
     // Skip the first eigenvector (constant vector for connected graph)
     // Use eigenvectors 1..dimensions+1
@@ -90,7 +94,7 @@ pub fn spectral_embedding(graph: &FleetGraph, dimensions: usize) -> Embedding {
 fn compute_reconstruction_error(graph: &FleetGraph, embedding: &Embedding) -> f64 {
     let n = graph.node_count();
     if n < 2 {
-        return 0.0;
+        return f64::NAN;
     }
 
     let adj = graph.undirected_adjacency();
@@ -128,12 +132,15 @@ fn compute_reconstruction_error(graph: &FleetGraph, embedding: &Embedding) -> f6
     if count > 0 {
         stress / count as f64
     } else {
-        0.0
+        f64::NAN
     }
 }
 
 /// t-SNE-style embedding for 2D visualization.
 /// Uses a simplified Barnes-Hut t-SNE approach.
+///
+/// `perplexity` is used as the width of the Gaussian over graph distance, not
+/// as t-SNE's perplexity. No more than 10,000 iterations are run.
 pub fn tsne_embedding(
     graph: &FleetGraph,
     perplexity: f64,
@@ -145,6 +152,12 @@ pub fn tsne_embedding(
     }
 
     // Start from spectral embedding
+    // A width that is not a positive number gives no layout.
+    if !(perplexity.is_finite() && perplexity > 0.0) {
+        return Embedding::new(2, vec![]);
+    }
+    let iterations = iterations.min(MAX_ITERATIONS);
+
     let initial = spectral_embedding(graph, 2);
 
     let adj = graph.undirected_adjacency();
@@ -269,7 +282,7 @@ pub fn tsne_embedding(
     }
 
     // Center the embedding
-    let mut center = vec![0.0; 2];
+    let mut center = [0.0; 2];
     for point in &y {
         for d in 0..2 {
             center[d] += point[d];
@@ -297,7 +310,11 @@ pub fn render_ascii(embedding: &Embedding, width: usize, height: usize) -> Strin
 
     let coords = &embedding.coordinates;
     let dims = coords[0].len();
-    if dims < 2 {
+    let canvas_size = width.checked_mul(height);
+    if dims < 2
+        || !matches!(canvas_size, Some(1..=MAX_CANVAS))
+        || coords.iter().any(|p| p.len() < 2 || !p[0].is_finite() || !p[1].is_finite())
+    {
         return String::new();
     }
 

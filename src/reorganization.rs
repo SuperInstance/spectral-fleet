@@ -16,6 +16,8 @@ pub struct Reorganization {
     /// Edges to remove.
     pub remove_edges: Vec<(usize, usize)>,
     /// Expected improvement in spectral gap.
+    /// The change computed on the graph with the suggestions applied. Each
+    /// function says of what.
     pub expected_improvement: f64,
 }
 
@@ -115,46 +117,66 @@ pub fn avg_shortest_path(graph: &FleetGraph) -> f64 {
     }
 }
 
-/// Suggest reorganization to maximize spectral gap.
-/// Greedy approach: try adding each missing edge and pick the one that improves
-/// the spectral gap the most.
+/// Edges to add to raise the Fiedler value (λ₂), chosen one at a time: each
+/// round takes the edge whose spectrum is largest, comparing λ₂ first, then λ₃
+/// and so on. So a first edge that only removes one of several equal λ₂ can
+/// still be chosen. `expected_improvement` is the rise in λ₂ with all the
+/// edges added; if there is none, nothing is suggested.
+///
+/// At most one edge per agent is suggested. The search is slow beyond a few
+/// dozen agents.
 pub fn suggest_for_spectral_gap(graph: &FleetGraph, max_suggestions: usize) -> Reorganization {
     let n = graph.node_count();
+    let none = Reorganization::new(vec![], vec![], 0.0);
     if n < 2 {
-        return Reorganization::new(vec![], vec![], 0.0);
+        return none;
     }
 
-    let adj = graph.undirected_adjacency();
-    let baseline = spectrum(graph);
-    let baseline_gap = baseline.spectral_gap;
-
-    let mut candidates = Vec::new();
-
-    // Find missing edges
-    for i in 0..n {
-        for j in (i + 1)..n {
-            if adj[i][j] == 0.0 {
-                // Simulate adding this edge
-                let mut modified = graph.clone();
-                modified.add_edge(CommEdge::new(i, j, 1.0, 1.0));
-                modified.add_edge(CommEdge::new(j, i, 1.0, 1.0));
-                let new_spec = spectrum(&modified);
-                let improvement = new_spec.spectral_gap - baseline_gap;
-                if improvement > 0.0 {
-                    candidates.push(((i, j), improvement));
+    let baseline = spectrum(graph).fiedler_value;
+    let mut current = graph.clone();
+    let mut add_edges = Vec::new();
+    for _ in 0..max_suggestions.min(n) {
+        let adj = current.undirected_adjacency();
+        let mut best: Option<((usize, usize), Vec<f64>)> = None;
+        for i in 0..n {
+            for j in (i + 1)..n {
+                if adj[i][j] != 0.0 {
+                    continue;
+                }
+                let mut modified = current.clone();
+                modified.edges.push(CommEdge::new(i, j, 1.0, 1.0));
+                let values = spectrum(&modified).eigenvalues;
+                if values.iter().any(|x| x.is_nan()) {
+                    return none;
+                }
+                let better = best
+                    .as_ref()
+                    .is_none_or(|(_, b)| larger(&values, b));
+                if better {
+                    best = Some(((i, j), values));
                 }
             }
         }
+        let Some(((i, j), _)) = best else { break };
+        current.edges.push(CommEdge::new(i, j, 1.0, 1.0));
+        add_edges.push((i, j));
     }
 
-    // Sort by improvement, descending
-    candidates.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    candidates.truncate(max_suggestions);
+    let gain = spectrum(&current).fiedler_value - baseline;
+    if gain > 1e-9 {
+        Reorganization::new(add_edges, vec![], gain)
+    } else {
+        none
+    }
+}
 
-    let total_improvement: f64 = candidates.iter().map(|(_, imp)| *imp).sum();
-    let add_edges: Vec<(usize, usize)> = candidates.into_iter().map(|(e, _)| e).collect();
-
-    Reorganization::new(add_edges, vec![], total_improvement)
+fn larger(a: &[f64], b: &[f64]) -> bool {
+    for (x, y) in a.iter().zip(b).skip(1) {
+        if (x - y).abs() > 1e-9 {
+            return x > y;
+        }
+    }
+    false
 }
 
 /// Suggest reorganization to minimize diameter.
@@ -198,8 +220,9 @@ pub fn suggest_for_diameter(graph: &FleetGraph, max_suggestions: usize) -> Reorg
     candidates.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     candidates.truncate(max_suggestions);
 
-    let improvement = baseline_diameter;
     let add_edges: Vec<(usize, usize)> = candidates.into_iter().map(|(e, _)| e).collect();
+    // How much shorter the longest shortest path really gets.
+    let improvement = baseline_diameter - diameter(&apply(graph, &add_edges, &[]));
 
     Reorganization::new(add_edges, vec![], improvement)
 }
@@ -258,39 +281,72 @@ pub fn suggest_for_balance(graph: &FleetGraph, max_suggestions: usize) -> Reorga
             }
         }
     }
-    remove_edges.truncate(max_suggestions);
+    remove_edges.sort_unstable();
+    remove_edges.dedup();
+    // Never suggest a cut that splits the fleet further.
+    let parts = graph.connected_components().len();
+    let mut kept: Vec<(usize, usize)> = Vec::new();
+    for edge in remove_edges {
+        if kept.len() >= max_suggestions {
+            break;
+        }
+        kept.push(edge);
+        if apply(graph, &add_edges, &kept).connected_components().len() > parts {
+            kept.pop();
+        }
+    }
+    let remove_edges = kept;
 
-    let baseline = degree_balance(graph);
-    let expected_improvement = 1.0 - baseline;
+    let expected_improvement =
+        degree_balance(&apply(graph, &add_edges, &remove_edges)) - degree_balance(graph);
+    if expected_improvement.is_nan() || expected_improvement <= 0.0 {
+        return Reorganization::new(vec![], vec![], 0.0);
+    }
 
     Reorganization::new(add_edges, remove_edges, expected_improvement)
 }
 
-/// Comprehensive reorganization suggestion combining all objectives.
+/// The suggestions of the three functions above together: additions for λ₂,
+/// then diameter, then balance. `expected_improvement` is the change in λ₂ with
+/// them all applied, and can be negative.
 pub fn suggest_reorganization(graph: &FleetGraph, max_suggestions: usize) -> Reorganization {
-    let gap_reorg = suggest_for_spectral_gap(graph, max_suggestions);
-    let diam_reorg = suggest_for_diameter(graph, max_suggestions);
-    let balance_reorg = suggest_for_balance(graph, max_suggestions);
+    let gap = suggest_for_spectral_gap(graph, max_suggestions);
+    let diam = suggest_for_diameter(graph, max_suggestions);
+    let balance = suggest_for_balance(graph, max_suggestions);
 
-    // Merge, deduplicate, and sort by expected improvement
-    let mut all_adds = Vec::new();
-    all_adds.extend(gap_reorg.add_edges);
-    all_adds.extend(diam_reorg.add_edges);
-    all_adds.extend(balance_reorg.add_edges);
+    let mut adds: Vec<(usize, usize)> = Vec::new();
+    for edge in gap
+        .add_edges
+        .into_iter()
+        .chain(diam.add_edges)
+        .chain(balance.add_edges)
+    {
+        let edge = (edge.0.min(edge.1), edge.0.max(edge.1));
+        if adds.len() < max_suggestions && !adds.contains(&edge) {
+            adds.push(edge);
+        }
+    }
 
-    all_adds.sort();
-    all_adds.dedup();
-    all_adds.truncate(max_suggestions);
+    let parts = graph.connected_components().len();
+    let mut removes: Vec<(usize, usize)> = Vec::new();
+    for edge in balance.remove_edges {
+        removes.push(edge);
+        if apply(graph, &adds, &removes).connected_components().len() > parts {
+            removes.pop();
+        }
+    }
 
-    let mut all_removes = Vec::new();
-    all_removes.extend(balance_reorg.remove_edges);
-    all_removes.sort();
-    all_removes.dedup();
-    all_removes.truncate(max_suggestions);
+    let improvement =
+        spectrum(&apply(graph, &adds, &removes)).fiedler_value - spectrum(graph).fiedler_value;
+    Reorganization::new(adds, removes, improvement)
+}
 
-    let improvement = gap_reorg.expected_improvement
-        + diam_reorg.expected_improvement
-        + balance_reorg.expected_improvement;
-
-    Reorganization::new(all_adds, all_removes, improvement)
+/// The graph with edges added and removed in both directions.
+fn apply(graph: &FleetGraph, add: &[(usize, usize)], remove: &[(usize, usize)]) -> FleetGraph {
+    let mut out = graph.clone();
+    out.edges
+        .retain(|e| !remove.contains(&(e.from.min(e.to), e.from.max(e.to))));
+    out.edges
+        .extend(add.iter().map(|&(a, b)| CommEdge::new(a, b, 1.0, 1.0)));
+    out
 }

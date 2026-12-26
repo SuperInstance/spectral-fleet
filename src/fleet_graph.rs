@@ -49,9 +49,31 @@ impl CommEdge {
 
 /// The fleet graph: a directed weighted graph of agents and communication channels.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(try_from = "Unchecked")]
 pub struct FleetGraph {
     pub agents: Vec<AgentNode>,
     pub edges: Vec<CommEdge>,
+}
+
+#[derive(Deserialize)]
+struct Unchecked {
+    agents: Vec<AgentNode>,
+    edges: Vec<CommEdge>,
+}
+
+impl TryFrom<Unchecked> for FleetGraph {
+    type Error = String;
+
+    fn try_from(raw: Unchecked) -> Result<Self, String> {
+        let mut graph = FleetGraph {
+            agents: raw.agents,
+            edges: Vec::new(),
+        };
+        for edge in raw.edges {
+            graph.add_edge(edge)?;
+        }
+        Ok(graph)
+    }
 }
 
 impl FleetGraph {
@@ -70,10 +92,29 @@ impl FleetGraph {
         idx
     }
 
-    /// Add a directed communication edge.
-    pub fn add_edge(&mut self, edge: CommEdge) {
-        assert!(edge.from < self.agents.len(), "edge.from out of bounds");
-        assert!(edge.to < self.agents.len(), "edge.to out of bounds");
+    /// Add a directed communication edge. Refuses an unknown agent, or a
+    /// bandwidth that is not a finite number of at least zero. An edge from an
+    /// agent to itself is kept but ignored by the undirected analyses.
+    pub fn add_edge(&mut self, edge: CommEdge) -> Result<(), String> {
+        let n = self.agents.len();
+        if edge.from >= n || edge.to >= n {
+            return Err(format!(
+                "edge {} -> {} names an agent out of bounds (there are {n})",
+                edge.from, edge.to
+            ));
+        }
+        if !(edge.bandwidth.is_finite() && edge.bandwidth >= 0.0 && edge.latency.is_finite()) {
+            return Err(format!(
+                "edge {} -> {} needs a finite bandwidth of at least zero and a finite latency",
+                edge.from, edge.to
+            ));
+        }
+        self.edges.push(edge);
+        Ok(())
+    }
+
+    /// For the built-in shapes, whose edges are valid by construction.
+    fn push_edge(&mut self, edge: CommEdge) {
         self.edges.push(edge);
     }
 
@@ -114,6 +155,9 @@ impl FleetGraph {
         let mut adj = vec![vec![0.0; n]; n];
         for edge in &self.edges {
             let w = edge.bandwidth;
+            if edge.from == edge.to {
+                continue;
+            }
             adj[edge.from][edge.to] = f64::max(adj[edge.from][edge.to], w);
             adj[edge.to][edge.from] = f64::max(adj[edge.to][edge.from], w);
         }
@@ -209,22 +253,27 @@ impl FleetGraph {
     pub fn from_github_org(
         repos: Vec<(String, Vec<String>)>,
         dependencies: Vec<(String, String, f64)>,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let mut graph = Self::new();
         // Map repo names to indices.
         let mut name_to_idx = std::collections::HashMap::new();
         for (name, caps) in &repos {
             let idx = graph.add_agent(AgentNode::new(name.as_str(), caps.clone(), 0.0));
-            name_to_idx.insert(name.clone(), idx);
-        }
-        for (from_name, to_name, weight) in dependencies {
-            if let (Some(&from), Some(&to)) =
-                (name_to_idx.get(&from_name), name_to_idx.get(&to_name))
-            {
-                graph.add_edge(CommEdge::new(from, to, weight, 1.0));
+            if name_to_idx.insert(name.clone(), idx).is_some() {
+                return Err(format!("repository '{name}' is listed twice"));
             }
         }
-        graph
+        for (from_name, to_name, weight) in dependencies {
+            let (Some(&from), Some(&to)) =
+                (name_to_idx.get(&from_name), name_to_idx.get(&to_name))
+            else {
+                return Err(format!(
+                    "dependency '{from_name}' -> '{to_name}' names an unlisted repository"
+                ));
+            };
+            graph.add_edge(CommEdge::new(from, to, weight, 1.0))?;
+        }
+        Ok(graph)
     }
 
     /// Create a complete graph on n nodes (all pairs connected).
@@ -240,7 +289,7 @@ impl FleetGraph {
         for i in 0..n {
             for j in 0..n {
                 if i != j {
-                    graph.add_edge(CommEdge::new(i, j, 1.0, 1.0));
+                    graph.push_edge(CommEdge::new(i, j, 1.0, 1.0));
                 }
             }
         }
@@ -258,8 +307,8 @@ impl FleetGraph {
             ));
         }
         for i in 0..n.saturating_sub(1) {
-            graph.add_edge(CommEdge::new(i, i + 1, 1.0, 1.0));
-            graph.add_edge(CommEdge::new(i + 1, i, 1.0, 1.0));
+            graph.push_edge(CommEdge::new(i, i + 1, 1.0, 1.0));
+            graph.push_edge(CommEdge::new(i + 1, i, 1.0, 1.0));
         }
         graph
     }
@@ -268,8 +317,8 @@ impl FleetGraph {
     pub fn cycle(n: usize) -> Self {
         let mut graph = Self::path(n);
         if n > 2 {
-            graph.add_edge(CommEdge::new(n - 1, 0, 1.0, 1.0));
-            graph.add_edge(CommEdge::new(0, n - 1, 1.0, 1.0));
+            graph.push_edge(CommEdge::new(n - 1, 0, 1.0, 1.0));
+            graph.push_edge(CommEdge::new(0, n - 1, 1.0, 1.0));
         }
         graph
     }
@@ -285,8 +334,8 @@ impl FleetGraph {
             ));
         }
         for i in 1..n {
-            graph.add_edge(CommEdge::new(0, i, 1.0, 1.0));
-            graph.add_edge(CommEdge::new(i, 0, 1.0, 1.0));
+            graph.push_edge(CommEdge::new(0, i, 1.0, 1.0));
+            graph.push_edge(CommEdge::new(i, 0, 1.0, 1.0));
         }
         graph
     }
@@ -306,7 +355,7 @@ impl FleetGraph {
         for i in 0..k {
             for j in 0..k {
                 if i != j {
-                    graph.add_edge(CommEdge::new(i, j, 1.0, 1.0));
+                    graph.push_edge(CommEdge::new(i, j, 1.0, 1.0));
                 }
             }
         }
@@ -314,13 +363,15 @@ impl FleetGraph {
         for i in k..n {
             for j in k..n {
                 if i != j {
-                    graph.add_edge(CommEdge::new(i, j, 1.0, 1.0));
+                    graph.push_edge(CommEdge::new(i, j, 1.0, 1.0));
                 }
             }
         }
         // Bridge
-        graph.add_edge(CommEdge::new(k - 1, k, 1.0, 1.0));
-        graph.add_edge(CommEdge::new(k, k - 1, 1.0, 1.0));
+        if k > 0 {
+            graph.push_edge(CommEdge::new(k - 1, k, 1.0, 1.0));
+            graph.push_edge(CommEdge::new(k, k - 1, 1.0, 1.0));
+        }
         graph
     }
 
@@ -339,7 +390,7 @@ impl FleetGraph {
         for i in 0..k {
             for j in 0..k {
                 if i != j {
-                    graph.add_edge(CommEdge::new(i, j, 1.0, 1.0));
+                    graph.push_edge(CommEdge::new(i, j, 1.0, 1.0));
                 }
             }
         }
@@ -347,7 +398,7 @@ impl FleetGraph {
         for i in k..n {
             for j in k..n {
                 if i != j {
-                    graph.add_edge(CommEdge::new(i, j, 1.0, 1.0));
+                    graph.push_edge(CommEdge::new(i, j, 1.0, 1.0));
                 }
             }
         }
@@ -371,10 +422,10 @@ impl FleetGraph {
             (*rng >> 33) as f64 / (1u64 << 31) as f64
         };
         for i in 0..n {
-            for j in 0..n {
-                if i != j && next_rand(&mut rng) < p {
-                    graph.add_edge(CommEdge::new(i, j, 1.0, 1.0));
-                    graph.add_edge(CommEdge::new(j, i, 1.0, 1.0));
+            for j in (i + 1)..n {
+                if next_rand(&mut rng) < p {
+                    graph.push_edge(CommEdge::new(i, j, 1.0, 1.0));
+                    graph.push_edge(CommEdge::new(j, i, 1.0, 1.0));
                 }
             }
         }

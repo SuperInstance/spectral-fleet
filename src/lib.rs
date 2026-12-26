@@ -20,6 +20,9 @@
 //! - `dynamics`: Temporal evolution and phase transitions
 //! - `embedding`: Spectral embedding for visualization
 
+// Index loops read more clearly for matrix code.
+#![allow(clippy::needless_range_loop)]
+
 pub mod fleet_graph;
 pub mod laplacian;
 pub mod clustering;

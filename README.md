@@ -12,7 +12,7 @@ The eigenvalues of the graph Laplacian encode everything about fleet topology:
 |---|---|
 | Zero eigenvalues | Number of disconnected sub-fleets |
 | Fiedler value (λ₂) | Algebraic connectivity — how well-connected the fleet is |
-| Spectral gap | Resilience — how robust the fleet is to agent failure |
+| Spectral gap (λ₂ − λ₁) | The same number as λ₂ for a Laplacian |
 | Eigenvector signs | Natural cluster boundaries |
 | Eigengap | Optimal number of teams |
 
@@ -20,7 +20,7 @@ The eigenvalues of the graph Laplacian encode everything about fleet topology:
 
 ```toml
 [dependencies]
-spectral-fleet = "0.1.0"
+spectral-fleet = "0.2"
 ```
 
 ```rust
@@ -42,12 +42,13 @@ let fleet = FleetGraph::from_github_org(
         ("data-pipeline".into(), "api-gateway".into(), 0.6),
         ("ml-service".into(), "data-pipeline".into(), 0.8),
     ],
-);
+)
+.expect("every dependency names a listed repository");
 
 // Analyze the fleet's spectral properties
 let spec = laplacian::spectrum(&fleet);
 println!("Fiedler value (connectivity): {:.4}", spec.fiedler_value);
-println!("Spectral gap (resilience): {:.4}", spec.spectral_gap);
+println!("Spectral gap (λ₂ − λ₁): {:.4}", spec.spectral_gap);
 println!("Connected components: {}",
     laplacian::count_components_from_spectrum(&spec));
 
@@ -86,7 +87,7 @@ Core types:
 let spec = laplacian::spectrum(&graph);
 // spec.eigenvalues — sorted ascending
 // spec.fiedler_value — algebraic connectivity
-// spec.spectral_gap — resilience metric
+// spec.spectral_gap — λ₂ − λ₁, equal to the Fiedler value
 // spec.eigenvectors[i] — i-th eigenvector
 
 let fiedler = laplacian::fiedler_vector(&graph);
@@ -136,7 +137,7 @@ Identifies agents that are communication choke points using betweenness centrali
 ### `reorganization` — Fleet Optimization
 
 ```rust
-// Optimize for resilience (maximize spectral gap)
+// Better connected (raise λ₂)
 let reorg = reorganization::suggest_for_spectral_gap(&graph, 3);
 
 // Optimize for latency (minimize diameter)
@@ -149,7 +150,7 @@ let reorg = reorganization::suggest_for_balance(&graph, 3);
 let reorg = reorganization::suggest_reorganization(&graph, 5);
 ```
 
-Greedy edge addition/removal to improve spectral gap, diameter, and degree balance.
+Greedy suggestions. `expected_improvement` is computed on the graph with them applied: the rise in λ₂, the drop in diameter, or the rise in degree balance. When there is nothing to gain, λ₂ and balance suggest nothing.
 
 ### `dynamics` — Temporal Evolution
 
@@ -157,7 +158,7 @@ Greedy edge addition/removal to improve spectral gap, diameter, and degree balan
 let mut fleet = dynamics::FleetDynamics::new(graph);
 
 fleet.add_agent("new-service", vec!["rust".into()], 0.0);
-fleet.add_edge(0, 5, 1.0, 1.0);
+fleet.add_edge(0, 5, 1.0, 1.0).unwrap();
 fleet.remove_edge(2, 3);
 
 // Track spectral changes over time
@@ -167,6 +168,8 @@ for t in transitions {
     println!("Phase transition at step {}: {}", t.step, t.description);
 }
 ```
+
+`add_edge` returns an error for an unknown agent or a bandwidth that is negative or not finite.
 
 Tracks how the fleet graph evolves over time, detecting phase transitions (e.g., fleet becoming disconnected) when the Fiedler value drops to zero.
 
@@ -184,7 +187,11 @@ let ascii = embedding::render_ascii(&emb, 40, 20);
 println!("{}", ascii);
 ```
 
-Maps agents to low-dimensional space where distance ≈ communication cost.
+Maps agents to a low-dimensional space where neighbours tend to sit together. `reconstruction_error` says how far distances there are from hop counts. In `tsne_embedding` the second argument is the width of a Gaussian over hop distance, not t-SNE's perplexity.
+
+## Limits
+
+The matrices are dense: memory grows with the square of the number of agents and eigenvalues with its cube. It is meant for up to a few hundred agents. Suggestion search is slower still; keep it to a few dozen.
 
 ## Fleet Optimization Examples
 
@@ -209,11 +216,11 @@ let reorg = reorganization::suggest_for_spectral_gap(&fleet, 3);
 
 let mut improved = fleet.clone();
 for &(from, to) in &reorg.add_edges {
-    improved.add_edge(CommEdge::new(from, to, 1.0, 1.0));
-    improved.add_edge(CommEdge::new(to, from, 1.0, 1.0));
+    improved.add_edge(CommEdge::new(from, to, 1.0, 1.0)).unwrap();
+    improved.add_edge(CommEdge::new(to, from, 1.0, 1.0)).unwrap();
 }
 let spec_after = laplacian::spectrum(&improved);
-// Spectral gap improved → more resilient fleet
+// λ₂ is higher: the fleet is better connected
 ```
 
 ### Example 3: Monitoring Fleet Health
@@ -233,35 +240,7 @@ for t in fleet.detect_transitions() {
 
 ## Test Coverage
 
-39 tests covering:
-- Complete graph → single zero eigenvalue
-- Disconnected graph → multiple zero eigenvalues
-- Connected graph → positive Fiedler value
-- Disconnected graph → zero Fiedler value
-- Laplacian row sums = 0
-- Laplacian diagonal non-negative
-- Component counting from spectrum
-- Fiedler vector existence
-- Normalized Laplacian correctness
-- Spectral clustering recovers known communities (barbell)
-- Eigengap heuristic detects cluster count
-- Bridge agent detection (star graph center)
-- Bridge edge detection (barbell bridge)
-- Betweenness centrality (star graph center highest)
-- Spectral centrality non-negativity
-- Bottleneck detection
-- Bypass suggestions
-- Graph diameter (path, complete)
-- Degree balance (complete = 1.0, star < 0.5)
-- Spectral gap improvement after reorganization
-- Average shortest path
-- Phase transition on disconnection
-- Agent dynamics (add/remove)
-- Fiedler trajectory tracking
-- Spectral embedding dimensions
-- Cluster preservation in embedding
-- t-SNE embedding
-- ASCII rendering
+Cut vertices, bridges, betweenness, component counts and eigenvectors are compared with brute force on seeded random graphs. The Fiedler value of a path is compared with the published formula 2 − 2cos(π/n). The other tests cover the shapes above.
 
 ## Architecture
 
@@ -277,12 +256,12 @@ spectral-fleet/
 │   ├── dynamics.rs         # Temporal evolution, phase transitions
 │   └── embedding.rs        # Spectral embedding, t-SNE, ASCII rendering
 └── tests/
-    └── spectral_tests.rs   # 39 integration tests
+    ├── spectral_tests.rs
+    └── faults.rs
 ```
 
 ## Dependencies
 
-- `ndarray` — matrix operations
 - `serde` / `serde_json` — serialization
 
 ## License

@@ -131,11 +131,12 @@ impl FleetDynamics {
     }
 
     /// Add a communication edge.
-    pub fn add_edge(&mut self, from: usize, to: usize, bandwidth: f64, latency: f64) {
-        self.graph.add_edge(CommEdge::new(from, to, bandwidth, latency));
+    pub fn add_edge(&mut self, from: usize, to: usize, bandwidth: f64, latency: f64) -> Result<(), String> {
+        self.graph.add_edge(CommEdge::new(from, to, bandwidth, latency))?;
         self.step += 1;
         self.events.push(FleetEvent::EdgeAdded { from, to });
         self.record_snapshot();
+        Ok(())
     }
 
     /// Remove a specific edge (by index).

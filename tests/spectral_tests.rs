@@ -1,7 +1,8 @@
+#![allow(clippy::needless_range_loop)]
 use approx::assert_relative_eq;
 use spectral_fleet::{
     bottleneck, clustering, dynamics, embedding, reorganization,
-    fleet_graph::{AgentNode, CommEdge, FleetGraph},
+    fleet_graph::{CommEdge, FleetGraph},
     laplacian,
 };
 
@@ -63,7 +64,7 @@ fn test_from_github_org() {
         ("api-gateway".into(), "auth-service".into(), 0.8),
         ("data-pipeline".into(), "api-gateway".into(), 0.5),
     ];
-    let g = FleetGraph::from_github_org(repos, deps);
+    let g = FleetGraph::from_github_org(repos, deps).unwrap();
     assert_eq!(g.node_count(), 3);
     assert_eq!(g.edge_count(), 2);
 }
@@ -342,8 +343,8 @@ fn test_reorganization_improves_spectral_gap() {
     if !reorg.add_edges.is_empty() {
         let mut modified = g.clone();
         for &(from, to) in &reorg.add_edges {
-            modified.add_edge(CommEdge::new(from, to, 1.0, 1.0));
-            modified.add_edge(CommEdge::new(to, from, 1.0, 1.0));
+            modified.add_edge(CommEdge::new(from, to, 1.0, 1.0)).unwrap();
+            modified.add_edge(CommEdge::new(to, from, 1.0, 1.0)).unwrap();
         }
         let new_spec = laplacian::spectrum(&modified);
         assert!(
@@ -399,8 +400,8 @@ fn test_dynamics_add_agent() {
 fn test_dynamics_fiedler_trajectory() {
     let g = FleetGraph::path(4);
     let mut fleet_dyn = dynamics::FleetDynamics::new(g);
-    fleet_dyn.add_edge(0, 3, 1.0, 1.0);
-    fleet_dyn.add_edge(3, 0, 1.0, 1.0);
+    fleet_dyn.add_edge(0, 3, 1.0, 1.0).unwrap();
+    fleet_dyn.add_edge(3, 0, 1.0, 1.0).unwrap();
 
     let traj = fleet_dyn.fiedler_trajectory();
     assert!(traj.len() >= 2, "Should have trajectory data");

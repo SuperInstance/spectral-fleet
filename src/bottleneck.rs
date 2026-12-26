@@ -7,7 +7,8 @@
 //!
 //! Suggests replication of bottleneck agents or bypass edges.
 
-use crate::fleet_graph::FleetGraph;
+use crate::fleet_graph::{CommEdge, FleetGraph};
+use crate::laplacian::eigen_decompose;
 
 /// A detected bottleneck agent.
 #[derive(Debug, Clone)]
@@ -39,32 +40,8 @@ pub struct BypassSuggestion {
     pub from: usize,
     pub to: usize,
     pub reason: String,
+    /// The drop in the bottleneck agent's betweenness if this edge is added.
     pub estimated_improvement: f64,
-}
-
-/// Compute shortest paths from source using BFS on unweighted undirected graph.
-/// Returns (distances, predecessor map).
-fn bfs_shortest_paths(graph: &FleetGraph, source: usize) -> (Vec<Option<usize>>, Vec<f64>) {
-    let n = graph.node_count();
-    let adj = graph.undirected_adjacency();
-    let mut dist = vec![f64::INFINITY; n];
-    let mut pred = vec![None::<usize>; n];
-    dist[source] = 0.0;
-    pred[source] = Some(source);
-
-    let mut queue = std::collections::VecDeque::new();
-    queue.push_back(source);
-
-    while let Some(u) = queue.pop_front() {
-        for v in 0..n {
-            if adj[u][v] > 0.0 && dist[v] == f64::INFINITY {
-                dist[v] = dist[u] + 1.0;
-                pred[v] = Some(u);
-                queue.push_back(v);
-            }
-        }
-    }
-    (pred, dist)
 }
 
 /// Count shortest paths through each node using BFS from source.
@@ -137,7 +114,8 @@ pub fn betweenness_centrality(graph: &FleetGraph) -> Vec<f64> {
 
     // Normalize for undirected graph: divide by 2 and by (n-1)(n-2)
     let norm = if n > 2 {
-        2.0 / ((n - 1) as f64 * (n - 2) as f64)
+        // Every pair was counted from both ends.
+        1.0 / ((n - 1) as f64 * (n - 2) as f64)
     } else {
         1.0
     };
@@ -155,36 +133,26 @@ pub fn spectral_centrality(graph: &FleetGraph) -> Vec<f64> {
     if n == 0 {
         return vec![];
     }
-    let adj = graph.undirected_adjacency();
-
-    // Power iteration for largest eigenvalue
-    let mut v = vec![1.0 / (n as f64).sqrt(); n];
-    for _ in 0..1000 {
-        let mut new_v = vec![0.0; n];
-        for i in 0..n {
-            for j in 0..n {
-                new_v[i] += adj[i][j] * v[j];
+    let (values, vectors) = eigen_decompose(&graph.undirected_adjacency());
+    let top = values[n - 1];
+    if top.is_nan() {
+        return vec![f64::NAN; n];
+    }
+    // The uniform vector projected onto the leading eigenspace. This is what
+    // power iteration aims at, without oscillating on bipartite graphs.
+    let mut v = vec![0.0; n];
+    for (value, vector) in values.iter().zip(&vectors) {
+        if top - value <= 1e-9 * top.abs() {
+            let weight: f64 = vector.iter().sum();
+            for (x, y) in v.iter_mut().zip(vector) {
+                *x += weight * y;
             }
         }
-        let norm: f64 = new_v.iter().map(|x| x * x).sum::<f64>().sqrt();
-        if norm < 1e-15 {
-            break;
-        }
-        for x in new_v.iter_mut() {
-            *x /= norm;
-        }
-        v = new_v;
+    }
+    for x in &mut v {
+        *x = x.abs();
     }
 
-    // Make all positive (Perron-Frobenius: dominant eigenvector has all positive entries for connected graph)
-    let min_val = v.iter().cloned().fold(f64::INFINITY, f64::min);
-    if min_val < 0.0 {
-        for x in &mut v {
-            *x = x.abs();
-        }
-    }
-
-    // Normalize to sum to 1
     let sum: f64 = v.iter().sum();
     if sum > 1e-15 {
         for x in &mut v {
@@ -214,124 +182,67 @@ pub fn detect_bottlenecks(graph: &FleetGraph, threshold: f64) -> Vec<Bottleneck>
     bottlenecks
 }
 
-/// Find agents whose removal would disconnect the graph (articulation points).
-pub fn find_bridge_agents(graph: &FleetGraph) -> Vec<usize> {
-    let n = graph.node_count();
-    if n <= 2 {
-        return vec![];
-    }
-    let adj = graph.undirected_adjacency();
-
-    let mut articulation_points = std::collections::HashSet::new();
-    let mut discovery_time = vec![0u32; n];
-    let mut low = vec![0u32; n];
-    let mut visited = vec![false; n];
-    let mut time = 0u32;
-
-    fn dfs(
-        u: usize,
-        parent: Option<usize>,
-        adj: &[Vec<f64>],
-        visited: &mut [bool],
-        disc: &mut [u32],
-        low: &mut [u32],
-        ap: &mut std::collections::HashSet<usize>,
-        time: &mut u32,
-    ) {
-        visited[u] = true;
-        *time += 1;
-        disc[u] = *time;
-        low[u] = *time;
-        let mut children = 0;
-
-        for v in 0..adj.len() {
-            if adj[u][v] > 0.0 {
-                if !visited[v] {
-                    children += 1;
-                    dfs(v, Some(u), adj, visited, disc, low, ap, time);
-                    low[u] = low[u].min(low[v]);
-
-                    // u is an AP if:
-                    if parent.is_none() && children > 1 {
-                        ap.insert(u);
-                    }
-                    if parent.is_some() && low[v] >= disc[u] {
-                        ap.insert(u);
-                    }
-                } else if let Some(p) = parent {
-                    if v != p {
-                        low[u] = low[u].min(disc[v]);
-                    }
+/// Articulation points and bridge edges, by Tarjan's search on a stack of its
+/// own, so a long chain of agents cannot overflow the call stack.
+fn cut_points_and_edges(adj: &[Vec<f64>]) -> (Vec<usize>, Vec<(usize, usize)>) {
+    let n = adj.len();
+    let (mut disc, mut low) = (vec![0usize; n], vec![0usize; n]);
+    let mut cut = vec![false; n];
+    let mut bridges = Vec::new();
+    let mut time = 0;
+    for root in 0..n {
+        if disc[root] != 0 {
+            continue;
+        }
+        time += 1;
+        (disc[root], low[root]) = (time, time);
+        let mut root_children = 0;
+        // (agent, parent, next neighbour to look at)
+        let mut stack = vec![(root, root, 0)];
+        while let Some(&mut (u, parent, ref mut next)) = stack.last_mut() {
+            if *next < n {
+                let v = *next;
+                *next += 1;
+                if adj[u][v] <= 0.0 {
+                    continue;
+                }
+                if disc[v] == 0 {
+                    time += 1;
+                    (disc[v], low[v]) = (time, time);
+                    stack.push((v, u, 0));
+                } else if v != parent {
+                    low[u] = low[u].min(disc[v]);
+                }
+            } else {
+                stack.pop();
+                if u == root {
+                    continue;
+                }
+                low[parent] = low[parent].min(low[u]);
+                if low[u] > disc[parent] {
+                    bridges.push((u.min(parent), u.max(parent)));
+                }
+                if parent == root {
+                    root_children += 1;
+                } else if low[u] >= disc[parent] {
+                    cut[parent] = true;
                 }
             }
         }
+        cut[root] = root_children > 1;
     }
-
-    // Run DFS from each unvisited node
-    for i in 0..n {
-        if !visited[i] {
-            dfs(i, None, &adj, &mut visited, &mut discovery_time, &mut low, &mut articulation_points, &mut time);
-        }
-    }
-
-    let mut result: Vec<usize> = articulation_points.into_iter().collect();
-    result.sort();
-    result
+    bridges.sort_unstable();
+    ((0..n).filter(|&i| cut[i]).collect(), bridges)
 }
 
-/// Find bridge edges whose removal would disconnect the graph.
+/// Agents whose removal splits their part of the fleet (articulation points).
+pub fn find_bridge_agents(graph: &FleetGraph) -> Vec<usize> {
+    cut_points_and_edges(&graph.undirected_adjacency()).0
+}
+
+/// Edges whose removal splits their part of the fleet.
 pub fn find_bridge_edges(graph: &FleetGraph) -> Vec<(usize, usize)> {
-    let n = graph.node_count();
-    let adj = graph.undirected_adjacency();
-
-    let mut bridges = Vec::new();
-    let mut discovery_time = vec![0u32; n];
-    let mut low = vec![0u32; n];
-    let mut visited = vec![false; n];
-    let mut time = 0u32;
-
-    fn dfs(
-        u: usize,
-        parent: Option<usize>,
-        adj: &[Vec<f64>],
-        visited: &mut [bool],
-        disc: &mut [u32],
-        low: &mut [u32],
-        bridges: &mut Vec<(usize, usize)>,
-        time: &mut u32,
-    ) {
-        visited[u] = true;
-        *time += 1;
-        disc[u] = *time;
-        low[u] = *time;
-
-        for v in 0..adj.len() {
-            if adj[u][v] > 0.0 {
-                if !visited[v] {
-                    dfs(v, Some(u), adj, visited, disc, low, bridges, time);
-                    low[u] = low[u].min(low[v]);
-
-                    if low[v] > disc[u] {
-                        bridges.push((u.min(v), u.max(v)));
-                    }
-                } else if let Some(p) = parent {
-                    if v != p {
-                        low[u] = low[u].min(disc[v]);
-                    }
-                }
-            }
-        }
-    }
-
-    for i in 0..n {
-        if !visited[i] {
-            dfs(i, None, &adj, &mut visited, &mut discovery_time, &mut low, &mut bridges, &mut time);
-        }
-    }
-
-    bridges.sort();
-    bridges.dedup();
-    bridges
+    cut_points_and_edges(&graph.undirected_adjacency()).1
 }
 
 /// Suggest bypass edges to reduce bottleneck impact.
@@ -341,13 +252,18 @@ pub fn suggest_bypasses(graph: &FleetGraph) -> Vec<BypassSuggestion> {
     let mut suggestions = Vec::new();
 
     for bn in &bottlenecks {
-        let neighbors = graph.neighbors(bn.agent);
+        let neighbors: Vec<usize> = (0..adj.len())
+            .filter(|&v| adj[bn.agent][v] > 0.0)
+            .collect();
         // Suggest connecting pairs of the bottleneck's neighbors directly
         for i in 0..neighbors.len() {
             for j in (i + 1)..neighbors.len() {
                 let a = neighbors[i];
                 let b = neighbors[j];
                 if adj[a][b] == 0.0 {
+                    let mut with_edge = graph.clone();
+                    with_edge.edges.push(CommEdge::new(a, b, 1.0, 1.0));
+                    let after = betweenness_centrality(&with_edge)[bn.agent];
                     suggestions.push(BypassSuggestion {
                         from: a,
                         to: b,
@@ -355,7 +271,7 @@ pub fn suggest_bypasses(graph: &FleetGraph) -> Vec<BypassSuggestion> {
                             "Bypass for bottleneck agent '{}' (betweenness={:.3})",
                             graph.agents[bn.agent].id, bn.betweenness
                         ),
-                        estimated_improvement: bn.betweenness * 0.5,
+                        estimated_improvement: bn.betweenness - after,
                     });
                 }
             }
