@@ -141,11 +141,7 @@ fn compute_reconstruction_error(graph: &FleetGraph, embedding: &Embedding) -> f6
 ///
 /// `perplexity` is used as the width of the Gaussian over graph distance, not
 /// as t-SNE's perplexity. No more than 10,000 iterations are run.
-pub fn tsne_embedding(
-    graph: &FleetGraph,
-    perplexity: f64,
-    iterations: usize,
-) -> Embedding {
+pub fn tsne_embedding(graph: &FleetGraph, perplexity: f64, iterations: usize) -> Embedding {
     let n = graph.node_count();
     if n == 0 {
         return Embedding::new(2, vec![]);
@@ -275,7 +271,8 @@ pub fn tsne_embedding(
                     gains[i][d] * 0.8_f64
                 };
                 gains[i][d] = f64::max(gains[i][d], 0.01_f64);
-                y_vel[i][d] = momentum * y_vel[i][d] - learning_rate * gains[i][d] * gradients[i][d];
+                y_vel[i][d] =
+                    momentum * y_vel[i][d] - learning_rate * gains[i][d] * gradients[i][d];
                 y[i][d] += y_vel[i][d];
             }
         }
@@ -313,7 +310,9 @@ pub fn render_ascii(embedding: &Embedding, width: usize, height: usize) -> Strin
     let canvas_size = width.checked_mul(height);
     if dims < 2
         || !matches!(canvas_size, Some(1..=MAX_CANVAS))
-        || coords.iter().any(|p| p.len() < 2 || !p[0].is_finite() || !p[1].is_finite())
+        || coords
+            .iter()
+            .any(|p| p.len() < 2 || !p[0].is_finite() || !p[1].is_finite())
     {
         return String::new();
     }

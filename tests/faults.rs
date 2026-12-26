@@ -6,7 +6,10 @@ use std::f64::consts::PI;
 fn long_path_has_the_published_fiedler_value() {
     // Path graph P_n: lambda_2 = 2 - 2 cos(pi / n).
     let got = laplacian::spectrum(&FleetGraph::path(40)).fiedler_value;
-    assert!((got - (2.0 - 2.0 * (PI / 40.0).cos())).abs() < 1e-9, "{got}");
+    assert!(
+        (got - (2.0 - 2.0 * (PI / 40.0).cos())).abs() < 1e-9,
+        "{got}"
+    );
 }
 
 #[test]
@@ -15,7 +18,10 @@ fn star_centre_has_betweenness_one_and_the_highest_centrality() {
     assert!((bottleneck::betweenness_centrality(&g)[0] - 1.0).abs() < 1e-12);
     // Star K_{1,4}: centre : leaf = 2 : 1, so 2/6 and 1/6.
     let c = bottleneck::spectral_centrality(&g);
-    assert!((c[0] - 1.0 / 3.0).abs() < 1e-9 && (c[1] - 1.0 / 6.0).abs() < 1e-9, "{c:?}");
+    assert!(
+        (c[0] - 1.0 / 3.0).abs() < 1e-9 && (c[1] - 1.0 / 6.0).abs() < 1e-9,
+        "{c:?}"
+    );
 }
 
 #[test]
@@ -84,7 +90,8 @@ fn parts(g: &FleetGraph, gone: Option<usize>, cut: Option<(usize, usize)>) -> us
     for _ in 0..n {
         for i in 0..n {
             for j in 0..n {
-                let dropped = Some(i) == gone || Some(j) == gone || cut == Some((i.min(j), i.max(j)));
+                let dropped =
+                    Some(i) == gone || Some(j) == gone || cut == Some((i.min(j), i.max(j)));
                 if adj[i][j] > 0.0 && !dropped {
                     label[i] = label[i].min(label[j]);
                 }
@@ -189,7 +196,12 @@ fn a_large_weighted_graph_still_converges() {
 fn a_very_long_chain_has_cut_points_without_overflow() {
     std::thread::Builder::new()
         .stack_size(64 * 1024)
-        .spawn(|| assert_eq!(bottleneck::find_bridge_agents(&FleetGraph::path(2000)).len(), 1998))
+        .spawn(|| {
+            assert_eq!(
+                bottleneck::find_bridge_agents(&FleetGraph::path(2000)).len(),
+                1998
+            )
+        })
         .unwrap()
         .join()
         .unwrap();

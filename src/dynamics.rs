@@ -95,11 +95,21 @@ impl FleetDynamics {
     }
 
     /// Add an agent to the fleet.
-    pub fn add_agent(&mut self, id: impl Into<String>, capabilities: Vec<String>, load: f64) -> usize {
-        let idx = self.graph.add_agent(crate::fleet_graph::AgentNode::new(id, capabilities, load));
+    pub fn add_agent(
+        &mut self,
+        id: impl Into<String>,
+        capabilities: Vec<String>,
+        load: f64,
+    ) -> usize {
+        let idx = self
+            .graph
+            .add_agent(crate::fleet_graph::AgentNode::new(id, capabilities, load));
         self.step += 1;
         let agent_id = self.graph.agents[idx].id.clone();
-        self.events.push(FleetEvent::AgentJoined { agent_id, index: idx });
+        self.events.push(FleetEvent::AgentJoined {
+            agent_id,
+            index: idx,
+        });
         self.record_snapshot();
         idx
     }
@@ -111,7 +121,9 @@ impl FleetDynamics {
         }
         let agent_id = self.graph.agents[index].id.clone();
         // Remove all edges involving this agent
-        self.graph.edges.retain(|e| e.from != index && e.to != index);
+        self.graph
+            .edges
+            .retain(|e| e.from != index && e.to != index);
         // Re-index edges (swap remove)
         // This is tricky; for simplicity, we just remove the node and fix indices
         // In a production system, use a proper graph data structure
@@ -131,8 +143,15 @@ impl FleetDynamics {
     }
 
     /// Add a communication edge.
-    pub fn add_edge(&mut self, from: usize, to: usize, bandwidth: f64, latency: f64) -> Result<(), String> {
-        self.graph.add_edge(CommEdge::new(from, to, bandwidth, latency))?;
+    pub fn add_edge(
+        &mut self,
+        from: usize,
+        to: usize,
+        bandwidth: f64,
+        latency: f64,
+    ) -> Result<(), String> {
+        self.graph
+            .add_edge(CommEdge::new(from, to, bandwidth, latency))?;
         self.step += 1;
         self.events.push(FleetEvent::EdgeAdded { from, to });
         self.record_snapshot();
@@ -189,7 +208,10 @@ impl FleetDynamics {
 
     /// Compute the trajectory of Fiedler values over time.
     pub fn fiedler_trajectory(&self) -> Vec<(usize, f64)> {
-        self.history.iter().map(|s| (s.step, s.fiedler_value)).collect()
+        self.history
+            .iter()
+            .map(|s| (s.step, s.fiedler_value))
+            .collect()
     }
 
     /// Detect all phase transitions that have occurred.

@@ -52,7 +52,11 @@ pub fn normalized_laplacian(graph: &FleetGraph) -> Option<Vec<Vec<f64>>> {
     let mut d_inv_sqrt = vec![0.0; n];
     for i in 0..n {
         let degree: f64 = (0..n).map(|j| adj[i][j]).sum();
-        d_inv_sqrt[i] = if degree > 0.0 { 1.0 / degree.sqrt() } else { 0.0 };
+        d_inv_sqrt[i] = if degree > 0.0 {
+            1.0 / degree.sqrt()
+        } else {
+            0.0
+        };
     }
 
     for i in 0..n {

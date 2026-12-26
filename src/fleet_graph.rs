@@ -264,8 +264,7 @@ impl FleetGraph {
             }
         }
         for (from_name, to_name, weight) in dependencies {
-            let (Some(&from), Some(&to)) =
-                (name_to_idx.get(&from_name), name_to_idx.get(&to_name))
+            let (Some(&from), Some(&to)) = (name_to_idx.get(&from_name), name_to_idx.get(&to_name))
             else {
                 return Err(format!(
                     "dependency '{from_name}' -> '{to_name}' names an unlisted repository"
@@ -418,7 +417,9 @@ impl FleetGraph {
         // Simple LCG PRNG
         let mut rng = seed;
         let next_rand = |rng: &mut u64| {
-            *rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            *rng = rng
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (*rng >> 33) as f64 / (1u64 << 31) as f64
         };
         for i in 0..n {

@@ -193,13 +193,10 @@ pub fn spectral_clustering(graph: &FleetGraph, k: usize) -> Vec<FleetCluster> {
             };
 
             // Find separator: agents connected to agents outside this cluster
-            let agent_set: std::collections::HashSet<usize> =
-                agents.iter().copied().collect();
+            let agent_set: std::collections::HashSet<usize> = agents.iter().copied().collect();
             let separator: Vec<usize> = agents
                 .iter()
-                .filter(|&&a| {
-                    (0..n).any(|b| !agent_set.contains(&b) && adj[a][b] > 0.0)
-                })
+                .filter(|&&a| (0..n).any(|b| !agent_set.contains(&b) && adj[a][b] > 0.0))
                 .copied()
                 .collect();
 

@@ -149,9 +149,7 @@ pub fn suggest_for_spectral_gap(graph: &FleetGraph, max_suggestions: usize) -> R
                 if values.iter().any(|x| x.is_nan()) {
                     return none;
                 }
-                let better = best
-                    .as_ref()
-                    .is_none_or(|(_, b)| larger(&values, b));
+                let better = best.as_ref().is_none_or(|(_, b)| larger(&values, b));
                 if better {
                     best = Some(((i, j), values));
                 }

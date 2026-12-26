@@ -46,10 +46,7 @@ pub struct BypassSuggestion {
 
 /// Count shortest paths through each node using BFS from source.
 /// Returns (number_of_shortest_paths_to_each_node, dependency of each node).
-fn brandes_bfs(
-    graph: &FleetGraph,
-    source: usize,
-) -> (Vec<f64>, Vec<f64>) {
+fn brandes_bfs(graph: &FleetGraph, source: usize) -> (Vec<f64>, Vec<f64>) {
     let n = graph.node_count();
     let adj = graph.undirected_adjacency();
 
@@ -174,11 +171,20 @@ pub fn detect_bottlenecks(graph: &FleetGraph, threshold: f64) -> Vec<Bottleneck>
     for i in 0..n {
         let is_bridge = bridges.contains(&i);
         if bc[i] >= threshold || is_bridge {
-            bottlenecks.push(Bottleneck::new(i, bc[i], sc.get(i).copied().unwrap_or(0.0), is_bridge));
+            bottlenecks.push(Bottleneck::new(
+                i,
+                bc[i],
+                sc.get(i).copied().unwrap_or(0.0),
+                is_bridge,
+            ));
         }
     }
 
-    bottlenecks.sort_by(|a, b| b.betweenness.partial_cmp(&a.betweenness).unwrap_or(std::cmp::Ordering::Equal));
+    bottlenecks.sort_by(|a, b| {
+        b.betweenness
+            .partial_cmp(&a.betweenness)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     bottlenecks
 }
 
@@ -252,9 +258,7 @@ pub fn suggest_bypasses(graph: &FleetGraph) -> Vec<BypassSuggestion> {
     let mut suggestions = Vec::new();
 
     for bn in &bottlenecks {
-        let neighbors: Vec<usize> = (0..adj.len())
-            .filter(|&v| adj[bn.agent][v] > 0.0)
-            .collect();
+        let neighbors: Vec<usize> = (0..adj.len()).filter(|&v| adj[bn.agent][v] > 0.0).collect();
         // Suggest connecting pairs of the bottleneck's neighbors directly
         for i in 0..neighbors.len() {
             for j in (i + 1)..neighbors.len() {

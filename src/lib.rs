@@ -23,15 +23,15 @@
 // Index loops read more clearly for matrix code.
 #![allow(clippy::needless_range_loop)]
 
-pub mod fleet_graph;
-pub mod laplacian;
-pub mod clustering;
 pub mod bottleneck;
-pub mod reorganization;
+pub mod clustering;
 pub mod dynamics;
 pub mod embedding;
+pub mod fleet_graph;
+pub mod laplacian;
+pub mod reorganization;
 
+pub use clustering::FleetCluster;
 pub use fleet_graph::{AgentNode, CommEdge, FleetGraph};
 pub use laplacian::Spectrum;
-pub use clustering::FleetCluster;
 pub use reorganization::Reorganization;
