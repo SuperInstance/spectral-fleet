@@ -3,7 +3,7 @@
 //! The Laplacian L = D - A encodes graph connectivity in its spectrum:
 //! - Number of zero eigenvalues = number of connected components
 //! - Fiedler value (2nd smallest eigenvalue) = algebraic connectivity
-//! - Spectral gap = gap between largest and 2nd-largest eigenvalues
+//! - Spectral gap = λ₂ − λ₁, equal to the Fiedler value
 //!
 //! We implement eigenvalue decomposition using the Jacobi eigenvalue algorithm
 //! for symmetric matrices, which is well-suited for Laplacians.
@@ -19,7 +19,7 @@ pub struct Spectrum {
     pub eigenvectors: Vec<Vec<f64>>,
     /// The Fiedler value (2nd smallest eigenvalue). Zero for disconnected graphs.
     pub fiedler_value: f64,
-    /// Spectral gap: difference between largest and 2nd-largest eigenvalue.
+    /// λ₂ − λ₁ of the Laplacian, which equals the Fiedler value.
     pub spectral_gap: f64,
     /// Algebraic connectivity = Fiedler value.
     pub algebraic_connectivity: f64,
@@ -52,13 +52,18 @@ pub fn normalized_laplacian(graph: &FleetGraph) -> Option<Vec<Vec<f64>>> {
     let mut d_inv_sqrt = vec![0.0; n];
     for i in 0..n {
         let degree: f64 = (0..n).map(|j| adj[i][j]).sum();
-        d_inv_sqrt[i] = if degree > 0.0 { 1.0 / degree.sqrt() } else { 0.0 };
+        d_inv_sqrt[i] = if degree > 0.0 {
+            1.0 / degree.sqrt()
+        } else {
+            0.0
+        };
     }
 
     for i in 0..n {
         for j in 0..n {
             if i == j {
-                lap[i][j] = 1.0;
+                // An agent with no connections has a zero row (Chung).
+                lap[i][j] = if d_inv_sqrt[i] > 0.0 { 1.0 } else { 0.0 };
             } else {
                 lap[i][j] = -d_inv_sqrt[i] * adj[i][j] * d_inv_sqrt[j];
             }
@@ -67,104 +72,74 @@ pub fn normalized_laplacian(graph: &FleetGraph) -> Option<Vec<Vec<f64>>> {
     Some(lap)
 }
 
-/// Jacobi eigenvalue algorithm for symmetric matrices.
-/// Returns (eigenvalues, eigenvectors) sorted by eigenvalue ascending.
-/// Eigenvectors are stored as columns: eigenvectors[i][j] = j-th component of i-th eigenvector.
-pub(crate) fn eigen_decompose(mat: &[Vec<f64>], max_iter: usize, _tol: f64) -> (Vec<f64>, Vec<Vec<f64>>) {
+/// Eigen-decomposition of a symmetric matrix by cyclic Jacobi rotations.
+/// Eigenvalues come back ascending, with `vectors[i]` for `values[i]`. Every
+/// entry is NaN ("not known") if the input holds a NaN or infinity, or if the
+/// sweeps do not converge.
+pub(crate) fn eigen_decompose(mat: &[Vec<f64>]) -> (Vec<f64>, Vec<Vec<f64>>) {
     let n = mat.len();
-    if n == 0 {
-        return (vec![], vec![]);
+    let unknown = || (vec![f64::NAN; n], vec![vec![f64::NAN; n]; n]);
+    let mut a: Vec<Vec<f64>> = mat.to_vec();
+    let scale = a.iter().flatten().fold(0.0_f64, |m, x| m.max(x.abs()));
+    if !a.iter().flatten().all(|x| x.is_finite()) {
+        return unknown();
+    }
+    let small = scale * 1e-15;
+    let mut v = vec![vec![0.0; n]; n];
+    for (i, row) in v.iter_mut().enumerate() {
+        row[i] = 1.0;
     }
 
-    // Copy matrix into a flat array for faster access
-    let mut a: Vec<f64> = mat.iter().flat_map(|row| row.iter().copied()).collect();
-
-    // Initialize eigenvector matrix as identity
-    let mut v = vec![0.0_f64; n * n];
-    for i in 0..n {
-        v[i * n + i] = 1.0;
-    }
-
-    for _ in 0..max_iter {
-        // Find the largest off-diagonal element
-        let mut max_val = 0.0_f64;
-        let mut p = 0;
-        let mut q = 1;
-        for i in 0..n {
-            for j in (i + 1)..n {
-                let val = a[i * n + j].abs();
-                if val > max_val {
-                    max_val = val;
-                    p = i;
-                    q = j;
+    let mut converged = false;
+    for _sweep in 0..100 {
+        let mut rotated = false;
+        for p in 0..n {
+            for q in (p + 1)..n {
+                let apq = a[p][q];
+                if apq.abs() <= small {
+                    continue;
+                }
+                rotated = true;
+                let theta = (a[q][q] - a[p][p]) / (2.0 * apq);
+                let t = theta.signum() / (theta.abs() + theta.hypot(1.0));
+                let c = 1.0 / t.hypot(1.0);
+                let s = t * c;
+                for row in a.iter_mut() {
+                    let (x, y) = (row[p], row[q]);
+                    row[p] = c * x - s * y;
+                    row[q] = s * x + c * y;
+                }
+                for k in 0..n {
+                    let (x, y) = (a[p][k], a[q][k]);
+                    a[p][k] = c * x - s * y;
+                    a[q][k] = s * x + c * y;
+                }
+                a[p][q] = 0.0;
+                a[q][p] = 0.0;
+                // v[j] is the j-th eigenvector.
+                for k in 0..n {
+                    let (x, y) = (v[p][k], v[q][k]);
+                    v[p][k] = c * x - s * y;
+                    v[q][k] = s * x + c * y;
                 }
             }
         }
-
-        // Convergence check
-        if max_val < 1e-12 {
+        if !rotated {
+            converged = true;
             break;
         }
-
-        // Compute rotation angle
-        let app = a[p * n + p];
-        let aqq = a[q * n + q];
-        let apq = a[p * n + q];
-
-        let theta = if (app - aqq).abs() < 1e-15 {
-            std::f64::consts::FRAC_PI_4
-        } else {
-            0.5 * (2.0 * apq / (app - aqq)).atan()
-        };
-
-        let c = theta.cos();
-        let s = theta.sin();
-
-        // Apply Givens rotation: A' = G^T A G
-        // Update rows and columns p and q
-        let mut new_a = a.clone();
-
-        for i in 0..n {
-            if i != p && i != q {
-                let aip = a[i * n + p];
-                let aiq = a[i * n + q];
-                new_a[i * n + p] = c * aip + s * aiq;
-                new_a[p * n + i] = new_a[i * n + p];
-                new_a[i * n + q] = -s * aip + c * aiq;
-                new_a[q * n + i] = new_a[i * n + q];
-            }
-        }
-
-        new_a[p * n + p] = c * c * app + 2.0 * s * c * apq + s * s * aqq;
-        new_a[q * n + q] = s * s * app - 2.0 * s * c * apq + c * c * aqq;
-        new_a[p * n + q] = 0.0;
-        new_a[q * n + p] = 0.0;
-
-        a = new_a;
-
-        // Update eigenvectors: V' = V G
-        for i in 0..n {
-            let vip = v[i * n + p];
-            let viq = v[i * n + q];
-            v[i * n + p] = c * vip + s * viq;
-            v[i * n + q] = -s * vip + c * viq;
-        }
+    }
+    if !converged {
+        return unknown();
     }
 
-    // Extract eigenvalues (diagonal of a)
-    let eigenvalues: Vec<f64> = (0..n).map(|i| a[i * n + i]).collect();
-
-    // Extract eigenvectors (columns of v)
-    let eigenvectors: Vec<Vec<f64>> = (0..n)
-        .map(|j| (0..n).map(|i| v[i * n + j]).collect())
+    let mut pairs: Vec<(f64, Vec<f64>)> = v
+        .into_iter()
+        .enumerate()
+        .map(|(i, vector)| (a[i][i], vector))
         .collect();
-
-    // Sort by eigenvalue ascending
-    let mut pairs: Vec<(f64, Vec<f64>)> = eigenvalues.into_iter().zip(eigenvectors.into_iter()).collect();
-    pairs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-
-    let (sorted_vals, sorted_vecs): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
-    (sorted_vals, sorted_vecs)
+    pairs.sort_by(|x, y| x.0.total_cmp(&y.0));
+    pairs.into_iter().unzip()
 }
 
 /// Compute the spectral decomposition of a fleet graph.
@@ -182,8 +157,14 @@ pub fn spectrum(graph: &FleetGraph) -> Spectrum {
         };
     }
 
-    // For Jacobi, max_iter is number of sweeps
-    let (eigenvalues, eigenvectors) = eigen_decompose(&lap, 100, 1e-10);
+    let (mut eigenvalues, eigenvectors) = eigen_decompose(&lap);
+    // A Laplacian has no negative eigenvalues; rounding can leave tiny ones.
+    let tiny = 1e-12 * eigenvalues.last().copied().unwrap_or(0.0).abs();
+    for value in &mut eigenvalues {
+        if value.abs() <= tiny {
+            *value = 0.0;
+        }
+    }
 
     // Fiedler value = 2nd smallest eigenvalue
     let fiedler_value = if eigenvalues.len() > 1 {
@@ -192,13 +173,8 @@ pub fn spectrum(graph: &FleetGraph) -> Spectrum {
         0.0
     };
 
-    // Spectral gap = largest - 2nd largest
-    let spectral_gap = if eigenvalues.len() > 1 {
-        let n_vals = eigenvalues.len();
-        eigenvalues[n_vals - 1] - eigenvalues[n_vals - 2]
-    } else {
-        0.0
-    };
+    // λ₁ is zero, so λ₂ − λ₁ is the Fiedler value.
+    let spectral_gap = fiedler_value;
 
     Spectrum {
         eigenvalues,
@@ -223,12 +199,12 @@ pub fn fiedler_vector(graph: &FleetGraph) -> Option<Vec<f64>> {
 pub fn count_components_from_spectrum(spec: &Spectrum) -> usize {
     spec.eigenvalues
         .iter()
-        .filter(|&&e| e.abs() < 1e-6)
+        .filter(|&&e| e.abs() <= 1e-9 * spec.eigenvalues.last().copied().unwrap_or(0.0).abs())
         .count()
 }
 
 /// Compute the adjacency matrix eigenvalues.
 pub fn adjacency_spectrum(graph: &FleetGraph) -> (Vec<f64>, Vec<Vec<f64>>) {
     let adj = graph.undirected_adjacency();
-    eigen_decompose(&adj, 100, 1e-10)
+    eigen_decompose(&adj)
 }

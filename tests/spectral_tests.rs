@@ -1,8 +1,9 @@
+#![allow(clippy::needless_range_loop)]
 use approx::assert_relative_eq;
 use spectral_fleet::{
-    bottleneck, clustering, dynamics, embedding, reorganization,
-    fleet_graph::{AgentNode, CommEdge, FleetGraph},
-    laplacian,
+    bottleneck, clustering, dynamics, embedding,
+    fleet_graph::{CommEdge, FleetGraph},
+    laplacian, reorganization,
 };
 
 // ============================================================================
@@ -55,7 +56,10 @@ fn test_barbell_graph() {
 #[test]
 fn test_from_github_org() {
     let repos = vec![
-        ("auth-service".into(), vec!["rust".into(), "security".into()]),
+        (
+            "auth-service".into(),
+            vec!["rust".into(), "security".into()],
+        ),
         ("api-gateway".into(), vec!["go".into(), "networking".into()]),
         ("data-pipeline".into(), vec!["python".into(), "ml".into()]),
     ];
@@ -63,7 +67,7 @@ fn test_from_github_org() {
         ("api-gateway".into(), "auth-service".into(), 0.8),
         ("data-pipeline".into(), "api-gateway".into(), 0.5),
     ];
-    let g = FleetGraph::from_github_org(repos, deps);
+    let g = FleetGraph::from_github_org(repos, deps).unwrap();
     assert_eq!(g.node_count(), 3);
     assert_eq!(g.edge_count(), 2);
 }
@@ -78,7 +82,10 @@ fn test_complete_graph_single_zero_eigenvalue() {
     let spec = laplacian::spectrum(&g);
     // Complete graph on n nodes: single zero eigenvalue, all others = n
     let zero_count = spec.eigenvalues.iter().filter(|&&e| e.abs() < 0.1).count();
-    assert_eq!(zero_count, 1, "Complete graph should have exactly 1 zero eigenvalue");
+    assert_eq!(
+        zero_count, 1,
+        "Complete graph should have exactly 1 zero eigenvalue"
+    );
 }
 
 #[test]
@@ -87,7 +94,11 @@ fn test_disconnected_graph_multiple_zero_eigenvalues() {
     let spec = laplacian::spectrum(&g);
     // Two disconnected components = two zero eigenvalues
     let zero_count = spec.eigenvalues.iter().filter(|&&e| e.abs() < 0.1).count();
-    assert!(zero_count >= 2, "Disconnected graph should have ≥2 zero eigenvalues, got {}", zero_count);
+    assert!(
+        zero_count >= 2,
+        "Disconnected graph should have ≥2 zero eigenvalues, got {}",
+        zero_count
+    );
 }
 
 #[test]
@@ -258,7 +269,8 @@ fn test_betweenness_centrality_star() {
     assert!(
         bc[0] > bc[1],
         "Center node should have highest betweenness: bc[0]={:.3}, bc[1]={:.3}",
-        bc[0], bc[1]
+        bc[0],
+        bc[1]
     );
 }
 
@@ -268,7 +280,12 @@ fn test_spectral_centrality() {
     let sc = bottleneck::spectral_centrality(&g);
     // All entries should be non-negative
     for (i, &v) in sc.iter().enumerate() {
-        assert!(v >= 0.0, "spectral centrality[{}] = {:.4} should be ≥ 0", i, v);
+        assert!(
+            v >= 0.0,
+            "spectral centrality[{}] = {:.4} should be ≥ 0",
+            i,
+            v
+        );
     }
     assert_eq!(sc.len(), 5);
 }
@@ -277,7 +294,10 @@ fn test_spectral_centrality() {
 fn test_detect_bottlenecks() {
     let g = FleetGraph::barbell(4);
     let bottlenecks = bottleneck::detect_bottlenecks(&g, 0.1);
-    assert!(!bottlenecks.is_empty(), "Barbell graph should have bottlenecks");
+    assert!(
+        !bottlenecks.is_empty(),
+        "Barbell graph should have bottlenecks"
+    );
 }
 
 #[test]
@@ -285,7 +305,10 @@ fn test_suggest_bypasses() {
     let g = FleetGraph::barbell(4);
     let suggestions = bottleneck::suggest_bypasses(&g);
     // Should suggest bypass edges around the bridge
-    assert!(!suggestions.is_empty(), "Should suggest bypasses for barbell graph");
+    assert!(
+        !suggestions.is_empty(),
+        "Should suggest bypasses for barbell graph"
+    );
 }
 
 // ============================================================================
@@ -342,8 +365,12 @@ fn test_reorganization_improves_spectral_gap() {
     if !reorg.add_edges.is_empty() {
         let mut modified = g.clone();
         for &(from, to) in &reorg.add_edges {
-            modified.add_edge(CommEdge::new(from, to, 1.0, 1.0));
-            modified.add_edge(CommEdge::new(to, from, 1.0, 1.0));
+            modified
+                .add_edge(CommEdge::new(from, to, 1.0, 1.0))
+                .unwrap();
+            modified
+                .add_edge(CommEdge::new(to, from, 1.0, 1.0))
+                .unwrap();
         }
         let new_spec = laplacian::spectrum(&modified);
         assert!(
@@ -380,7 +407,9 @@ fn test_dynamics_phase_transition_disconnect() {
     assert!(!fleet_dyn.current_snapshot().is_connected);
     let transitions = fleet_dyn.detect_transitions();
     assert!(
-        transitions.iter().any(|t| t.description.contains("disconnected")),
+        transitions
+            .iter()
+            .any(|t| t.description.contains("disconnected")),
         "Should detect disconnection transition"
     );
 }
@@ -399,8 +428,8 @@ fn test_dynamics_add_agent() {
 fn test_dynamics_fiedler_trajectory() {
     let g = FleetGraph::path(4);
     let mut fleet_dyn = dynamics::FleetDynamics::new(g);
-    fleet_dyn.add_edge(0, 3, 1.0, 1.0);
-    fleet_dyn.add_edge(3, 0, 1.0, 1.0);
+    fleet_dyn.add_edge(0, 3, 1.0, 1.0).unwrap();
+    fleet_dyn.add_edge(3, 0, 1.0, 1.0).unwrap();
 
     let traj = fleet_dyn.fiedler_trajectory();
     assert!(traj.len() >= 2, "Should have trajectory data");

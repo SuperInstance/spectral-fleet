@@ -35,20 +35,17 @@ impl FleetCluster {
 /// Determine the optimal number of clusters using the eigengap heuristic.
 /// Looks for the largest gap between consecutive eigenvalues.
 pub fn optimal_k(eigenvalues: &[f64], max_k: usize) -> usize {
-    if eigenvalues.len() < 2 {
-        return 1;
-    }
-    let max_k = max_k.min(eigenvalues.len() / 2).max(2);
     let mut best_k = 1;
     let mut best_gap = 0.0;
-    for k in 1..max_k {
+    for k in 1..=max_k.min(eigenvalues.len().saturating_sub(1)) {
         let gap = eigenvalues[k] - eigenvalues[k - 1];
-        if gap > best_gap {
+        // Equal gaps differ only by rounding; keep the smallest k.
+        if gap > best_gap * (1.0 + 1e-9) {
             best_gap = gap;
             best_k = k;
         }
     }
-    best_k.max(1)
+    best_k
 }
 
 /// Simple k-means clustering in R^k.
@@ -67,10 +64,17 @@ fn k_means(data: &[Vec<f64>], k: usize, max_iter: usize) -> Vec<usize> {
     }
 
     // Initialize centroids: spread evenly across sorted data
-    let mut centroids: Vec<Vec<f64>> = Vec::with_capacity(k);
-    for c in 0..k {
-        let idx = (c as f64 * (n - 1) as f64 / (k - 1) as f64).round() as usize;
-        centroids.push(data[idx.min(n - 1)].clone());
+    // Start from points that are far apart, so that two groups do not begin
+    // on the same spot.
+    let dist = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| (x - y).powi(2)).sum::<f64>();
+    let mut centroids: Vec<Vec<f64>> = vec![data[0].clone()];
+    let mut nearest: Vec<f64> = data.iter().map(|p| dist(p, &data[0])).collect();
+    while centroids.len() < k {
+        let far = (0..n).fold(0, |m, i| if nearest[i] > nearest[m] { i } else { m });
+        for (d, p) in nearest.iter_mut().zip(data) {
+            *d = d.min(dist(p, &data[far]));
+        }
+        centroids.push(data[far].clone());
     }
 
     let mut assignments = vec![0usize; n];
@@ -129,9 +133,10 @@ pub fn spectral_clustering(graph: &FleetGraph, k: usize) -> Vec<FleetCluster> {
     if n == 0 || k == 0 {
         return vec![];
     }
+    let k = k.min(n);
 
     let lap = combinatorial_laplacian(graph);
-    let (_eigenvalues, eigenvectors) = eigen_decompose(&lap, 1000, 1e-10);
+    let (_eigenvalues, eigenvectors) = eigen_decompose(&lap);
 
     // Use the k smallest eigenvectors for embedding
     let num_vecs = k.min(eigenvectors.len()).max(1);
@@ -165,8 +170,7 @@ pub fn spectral_clustering(graph: &FleetGraph, k: usize) -> Vec<FleetCluster> {
 
     clusters
         .into_iter()
-        .enumerate()
-        .map(|(_cluster_id, agents)| {
+        .map(|agents| {
             // Compute cohesion: average pairwise weight
             let cohesion = if agents.len() > 1 {
                 let mut total = 0.0;
@@ -189,13 +193,10 @@ pub fn spectral_clustering(graph: &FleetGraph, k: usize) -> Vec<FleetCluster> {
             };
 
             // Find separator: agents connected to agents outside this cluster
-            let agent_set: std::collections::HashSet<usize> =
-                agents.iter().copied().collect();
+            let agent_set: std::collections::HashSet<usize> = agents.iter().copied().collect();
             let separator: Vec<usize> = agents
                 .iter()
-                .filter(|&&a| {
-                    (0..n).any(|b| !agent_set.contains(&b) && adj[a][b] > 0.0)
-                })
+                .filter(|&&a| (0..n).any(|b| !agent_set.contains(&b) && adj[a][b] > 0.0))
                 .copied()
                 .collect();
 
@@ -208,7 +209,7 @@ pub fn spectral_clustering(graph: &FleetGraph, k: usize) -> Vec<FleetCluster> {
 /// Perform spectral clustering with automatic k selection via eigengap heuristic.
 pub fn spectral_clustering_auto(graph: &FleetGraph, max_k: usize) -> Vec<FleetCluster> {
     let lap = combinatorial_laplacian(graph);
-    let (eigenvalues, _) = eigen_decompose(&lap, 1000, 1e-10);
+    let (eigenvalues, _) = eigen_decompose(&lap);
     let k = optimal_k(&eigenvalues, max_k);
     spectral_clustering(graph, k)
 }
