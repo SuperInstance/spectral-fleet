@@ -264,6 +264,15 @@ spectral-fleet/
 
 - `serde` / `serde_json` — serialization
 
+## Links
+
+- API docs: https://docs.rs/spectral-fleet
+- crates.io: https://crates.io/crates/spectral-fleet
+- Sibling crate: [spectral-prosody](https://crates.io/crates/spectral-prosody)
+- Sibling crate: [spectral-est](https://crates.io/crates/spectral-est)
+- Sibling crate: [spectral-graph-v2](https://crates.io/crates/spectral-graph-v2)
+- Sibling crate: [spectral-conservation](https://crates.io/crates/spectral-conservation)
+
 ## License
 
 MIT

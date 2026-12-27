@@ -1,7 +1,5 @@
 fn main() {
-    use spectral_fleet::{
-        bottleneck, laplacian, reorganization, FleetGraph,
-    };
+    use spectral_fleet::{bottleneck, laplacian, reorganization, FleetGraph};
 
     // Build a fleet from a GitHub organization
     let fleet = FleetGraph::from_github_org(
