@@ -1,7 +1,6 @@
 fn main() {
     use spectral_fleet::{
-        bottleneck, clustering, dynamics, embedding, laplacian, reorganization, AgentNode,
-        CommEdge, FleetGraph,
+        bottleneck, laplacian, reorganization, FleetGraph,
     };
 
     // Build a fleet from a GitHub organization
